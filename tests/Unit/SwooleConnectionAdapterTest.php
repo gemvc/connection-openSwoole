@@ -127,7 +127,7 @@ class SwooleConnectionAdapterTest extends TestCase
     }
 
     // Test connection release
-    public function testReleaseConnectionCallsHyperfRelease(): void
+    public function testReleaseCallsHyperfRelease(): void
     {
         $hyperfMock = $this->createMock(Connection::class);
         
@@ -136,8 +136,7 @@ class SwooleConnectionAdapterTest extends TestCase
 
         $adapter = new SwooleConnectionAdapter($hyperfMock);
         
-        // The input parameter is ignored in the code, so it doesn't matter what it is
-        $adapter->releaseConnection(new \stdClass());
+        $adapter->release();
 
         // After release, state should be cleared
         $this->assertNull($adapter->getHyperfConnection());
@@ -145,8 +144,25 @@ class SwooleConnectionAdapterTest extends TestCase
         $this->assertFalse($adapter->isInitialized());
     }
 
-    // Test exception handling in release (covers lines 94-97)
-    public function testReleaseConnectionHandlesExceptions(): void
+    // Test discarding a broken connection closes socket and releases pool slot
+    public function testDiscardClosesAndReleasesHyperfConnection(): void
+    {
+        $hyperfMock = $this->createMock(Connection::class);
+
+        $hyperfMock->expects($this->once())->method('close')->willReturn(true);
+        $hyperfMock->expects($this->once())->method('release');
+
+        $adapter = new SwooleConnectionAdapter($hyperfMock);
+
+        $adapter->discard();
+
+        $this->assertNull($adapter->getHyperfConnection());
+        $this->assertNull($adapter->getConnection());
+        $this->assertFalse($adapter->isInitialized());
+    }
+
+    // Test exception handling in release
+    public function testReleaseHandlesExceptions(): void
     {
         $hyperfMock = $this->createMock(Connection::class);
         
@@ -156,10 +172,9 @@ class SwooleConnectionAdapterTest extends TestCase
         $adapter = new SwooleConnectionAdapter($hyperfMock);
         
         // This method should not crash the program (should log error and continue)
-        // Since error_log has no standard output, if test passes, catch worked
-        $adapter->releaseConnection(null);
+        $adapter->release();
 
-        // Despite the error, references should still be cleared (according to lines 98-100)
+        // Despite the error, references should still be cleared
         $this->assertNull($adapter->getHyperfConnection());
         $this->assertNull($adapter->getConnection());
         $this->assertFalse($adapter->inTransaction());

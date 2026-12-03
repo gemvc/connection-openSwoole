@@ -16,6 +16,8 @@ use Hyperf\Database\PgSQL\PostgreSqlConnection;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Event\EventDispatcher;
 use Hyperf\Event\ListenerProvider;
+use Hyperf\Context\Context;
+use Hyperf\Engine\Coroutine;
 use Gemvc\Database\Connection\Contracts\ConnectionManagerInterface;
 use Gemvc\Database\Connection\Contracts\ConnectionInterface;
 
@@ -43,6 +45,8 @@ use Gemvc\Database\Connection\Contracts\ConnectionInterface;
  */
 class SwooleConnection implements ConnectionManagerInterface
 {
+    private const COROUTINE_ERROR_KEY = 'gemvc.swoole_connection.error';
+
     /** @var self|null Singleton instance */
     private static ?self $instance = null;
 
@@ -52,13 +56,16 @@ class SwooleConnection implements ConnectionManagerInterface
     /** @var PoolFactory|null The factory for creating and managing connection pools */
     private ?PoolFactory $poolFactory = null;
 
-    /** @var string|null Last error message */
+    /** @var string|null Last error message (non-coroutine fallback) */
     private ?string $error = null;
+
+    /** @var bool Whether Swoole coroutine runtime is available for per-coroutine error isolation */
+    private bool $hasSwooleCoroutine = false;
 
     /** @var bool Whether the manager is initialized */
     private bool $initialized = false;
 
-    /** @var array<ConnectionInterface> Active connections (flat array, allows multiple per pool) */
+    /** @var array<int, ConnectionInterface> Active connections keyed by spl_object_id for O(1) lookup/removal */
     private array $activeConnections = [];
 
     /** @var SwooleEnvDetect Environment detection utility */
@@ -76,6 +83,7 @@ class SwooleConnection implements ConnectionManagerInterface
      */
     public function __construct()
     {
+        $this->hasSwooleCoroutine = class_exists(\Swoole\Coroutine::class);
         $this->envDetect = new SwooleEnvDetect();
         $this->initialize();
     }
@@ -110,12 +118,7 @@ class SwooleConnection implements ConnectionManagerInterface
         if (self::$instance !== null) {
             foreach (self::$instance->activeConnections as $connection) {
                 try {
-                    $driver = $connection->getConnection();
-                    if ($driver !== null) {
-                        $connection->releaseConnection($driver);
-                    } else {
-                        $connection->releaseConnection(null);
-                    }
+                    $connection->release();
                 } catch (\Throwable $e) {
                     (self::$instance->logger ?? new SwooleErrorLogLogger())->handleException($e, 'Error releasing connection in resetInstance');
                 }
@@ -337,27 +340,27 @@ class SwooleConnection implements ConnectionManagerInterface
     }
 
     /**
-     * Release a connection back to the pool
+     * Release a connection back to the pool, or discard it if broken
      * 
      * **Important:** Always call this when done with a connection to prevent memory leaks.
      * 
      * @param ConnectionInterface $connection The connection to release
+     * @param bool $discard True to close/evict a broken connection instead of recycling it
      * @return void
      */
-    public function releaseConnection(ConnectionInterface $connection): void
+    public function releaseConnection(ConnectionInterface $connection, bool $discard = false): void
     {
-        $key = array_search($connection, $this->activeConnections, true);
-        $found = ($key !== false);
+        $id = spl_object_id($connection);
+        $found = isset($this->activeConnections[$id]);
 
         if ($found) {
-            unset($this->activeConnections[$key]);
+            unset($this->activeConnections[$id]);
         }
 
-        $driver = $connection->getConnection();
-        if ($driver !== null) {
-            $connection->releaseConnection($driver);
+        if ($discard && $connection instanceof SwooleConnectionAdapter) {
+            $connection->discard();
         } else {
-            $connection->releaseConnection(null);
+            $connection->release();
         }
 
         if (!$found) {
@@ -366,17 +369,30 @@ class SwooleConnection implements ConnectionManagerInterface
     }
 
     /**
-     * Get the last error message
+     * Check whether we are currently running inside a Swoole coroutine
+     */
+    private function isInCoroutine(): bool
+    {
+        return $this->hasSwooleCoroutine && Coroutine::id() > 0;
+    }
+
+    /**
+     * Get the last error message (coroutine-isolated in Swoole)
      * 
      * @return string|null Error message or null if no error occurred
      */
     public function getError(): ?string
     {
+        if ($this->isInCoroutine()) {
+            $error = Context::get(self::COROUTINE_ERROR_KEY);
+            return is_string($error) ? $error : null;
+        }
+
         return $this->error;
     }
 
     /**
-     * Set an error message
+     * Set an error message (coroutine-isolated in Swoole)
      * 
      * @param string|null $error The error message to set
      * @param array<string, mixed> $context Additional context information
@@ -385,25 +401,34 @@ class SwooleConnection implements ConnectionManagerInterface
     public function setError(?string $error, array $context = []): void
     {
         if ($error === null) {
-            $this->error = null;
+            $this->clearError();
             return;
         }
 
-        if (!empty($context)) {
-            $contextStr = ' [Context: ' . json_encode($context) . ']';
-            $this->error = $error . $contextStr;
-        } else {
-            $this->error = $error;
+        $formatted = !empty($context)
+            ? $error . ' [Context: ' . json_encode($context) . ']'
+            : $error;
+
+        if ($this->isInCoroutine()) {
+            Context::set(self::COROUTINE_ERROR_KEY, $formatted);
+            return;
         }
+
+        $this->error = $formatted;
     }
 
     /**
-     * Clear the last error message
+     * Clear the last error message (coroutine-isolated in Swoole)
      * 
      * @return void
      */
     public function clearError(): void
     {
+        if ($this->isInCoroutine()) {
+            Context::destroy(self::COROUTINE_ERROR_KEY);
+            return;
+        }
+
         $this->error = null;
     }
 
@@ -459,7 +484,7 @@ class SwooleConnection implements ConnectionManagerInterface
     private function createAndStoreAdapter(Connection $hyperfConnection, string $poolName): ConnectionInterface
     {
         $adapter = new SwooleConnectionAdapter($hyperfConnection);
-        $this->activeConnections[] = $adapter;
+        $this->activeConnections[spl_object_id($adapter)] = $adapter;
 
         if ($this->envDetect->isDevEnvironment) {
             $logger = $this->logger ?? new SwooleErrorLogLogger();
@@ -479,12 +504,7 @@ class SwooleConnection implements ConnectionManagerInterface
     {
         foreach ($this->activeConnections as $connection) {
             try {
-                $driver = $connection->getConnection();
-                if ($driver !== null) {
-                    $connection->releaseConnection($driver);
-                } else {
-                    $connection->releaseConnection(null);
-                }
+                $connection->release();
             } catch (\Throwable $e) {
                 ($this->logger ?? new SwooleErrorLogLogger())->handleException($e, 'Error releasing connection in __destruct');
             }

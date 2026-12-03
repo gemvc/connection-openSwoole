@@ -79,14 +79,11 @@ class SwooleConnectionAdapter implements ConnectionInterface
     }
 
     /**
-     * Release the connection back to the pool
+     * Release the connection back to the Hyperf pool
      * 
-     * Releases the Hyperf connection back to the pool.
-     * 
-     * @param object|null $connection The connection object to release (ignored, uses internal Hyperf connection)
      * @return void
      */
-    public function releaseConnection(?object $connection): void
+    public function release(): void
     {
         if ($this->hyperfConnection !== null) {
             try {
@@ -102,6 +99,24 @@ class SwooleConnectionAdapter implements ConnectionInterface
     }
 
     /**
+     * Discard a broken connection: close the underlying socket and release the pool slot
+     * so Hyperf recreates a fresh connection on next checkout.
+     *
+     * @return void
+     */
+    public function discard(): void
+    {
+        if ($this->hyperfConnection !== null) {
+            try {
+                $this->hyperfConnection->close();
+            } catch (Throwable $e) {
+                error_log('SwooleConnectionAdapter close failed during discard: ' . $e->getMessage());
+            }
+            $this->release();
+        }
+    }
+
+    /**
      * Begin a database transaction
      * 
      * @return bool True on success, false on failure
@@ -113,7 +128,7 @@ class SwooleConnectionAdapter implements ConnectionInterface
             return false;
         }
 
-        if ($this->inTransaction) {
+        if ($this->inTransaction()) {
             $this->setError('Already in transaction');
             return false;
         }
@@ -140,7 +155,7 @@ class SwooleConnectionAdapter implements ConnectionInterface
             return false;
         }
 
-        if (!$this->inTransaction) {
+        if (!$this->inTransaction()) {
             $this->setError('No active transaction to commit');
             return false;
         }
@@ -167,7 +182,7 @@ class SwooleConnectionAdapter implements ConnectionInterface
             return false;
         }
 
-        if (!$this->inTransaction) {
+        if (!$this->inTransaction()) {
             $this->setError('No active transaction to rollback');
             return false;
         }

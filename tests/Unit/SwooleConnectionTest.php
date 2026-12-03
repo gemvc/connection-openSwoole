@@ -168,18 +168,12 @@ class SwooleConnectionTest extends TestCase
         
         // Create a mock connection adapter
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockPdo = $this->createMock(PDO::class);
+        $mockConnection->expects($this->once())->method('release');
         
-        $mockConnection->method('getConnection')->willReturn($mockPdo);
-        $mockConnection->method('releaseConnection')->willReturnCallback(function () {
-            // Mock release
-        });
-        
-        // REFACTORED: Manually add to active connections (flat array)
-        // We can't easily test getConnection() with real pool, so we test releaseConnection logic
+        // Manually add to active connections (keyed by spl_object_id for O(1) lookup)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
         // Release the connection
         $manager->releaseConnection($mockConnection);
@@ -368,20 +362,16 @@ class SwooleConnectionTest extends TestCase
         // Create mock connections
         $mockConnection1 = $this->createMock(ConnectionInterface::class);
         $mockConnection2 = $this->createMock(ConnectionInterface::class);
-        $mockPdo = $this->createMock(PDO::class);
         
-        $mockConnection1->method('getConnection')->willReturn($mockPdo);
-        $mockConnection1->expects($this->once())->method('releaseConnection');
+        $mockConnection1->expects($this->once())->method('release');
+        $mockConnection2->expects($this->once())->method('release');
         
-        $mockConnection2->method('getConnection')->willReturn($mockPdo);
-        $mockConnection2->expects($this->once())->method('releaseConnection');
-        
-        // REFACTORED: Manually add to active connections (flat array)
+        // Manually add to active connections (keyed by spl_object_id)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
         $activeConnectionsProperty->setValue($manager, [
-            $mockConnection1,
-            $mockConnection2
+            spl_object_id($mockConnection1) => $mockConnection1,
+            spl_object_id($mockConnection2) => $mockConnection2,
         ]);
         
         // Reset instance
@@ -527,20 +517,16 @@ class SwooleConnectionTest extends TestCase
         // Create mock connections
         $mockConnection1 = $this->createMock(ConnectionInterface::class);
         $mockConnection2 = $this->createMock(ConnectionInterface::class);
-        $mockPdo = $this->createMock(PDO::class);
         
-        $mockConnection1->method('getConnection')->willReturn($mockPdo);
-        $mockConnection1->expects($this->once())->method('releaseConnection');
+        $mockConnection1->expects($this->once())->method('release');
+        $mockConnection2->expects($this->once())->method('release');
         
-        $mockConnection2->method('getConnection')->willReturn($mockPdo);
-        $mockConnection2->expects($this->once())->method('releaseConnection');
-        
-        // REFACTORED: Manually add to active connections (flat array)
+        // Manually add to active connections (keyed by spl_object_id)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
         $activeConnectionsProperty->setValue($manager, [
-            $mockConnection1,
-            $mockConnection2
+            spl_object_id($mockConnection1) => $mockConnection1,
+            spl_object_id($mockConnection2) => $mockConnection2,
         ]);
         
         // Trigger destructor by unsetting
@@ -1793,20 +1779,16 @@ class SwooleConnectionTest extends TestCase
     {
         $manager = SwooleConnection::getInstance();
         
-        // Create mock connection that returns null
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockConnection->method('getConnection')->willReturn(null);
-        $mockConnection->expects($this->once())->method('releaseConnection')->with(null);
+        $mockConnection->expects($this->once())->method('release');
         
-        // Manually add to active connections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
-        // Reset instance should handle null gracefully
+        // Reset instance should handle gracefully
         SwooleConnection::resetInstance();
         
-        // Should complete without exception
         $this->assertTrue(true);
     }
 
@@ -1815,68 +1797,52 @@ class SwooleConnectionTest extends TestCase
     {
         $manager = SwooleConnection::getInstance();
         
-        // Create mock connection that throws exception
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockConnection->method('getConnection')->willThrowException(new \RuntimeException('Connection error'));
-        // Should still attempt release even if getConnection fails
-        $mockConnection->expects($this->never())->method('releaseConnection');
+        $mockConnection->expects($this->once())->method('release')->willThrowException(new \RuntimeException('Connection error'));
         
-        // Manually add to active connections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
         // Reset instance should handle exception gracefully
         SwooleConnection::resetInstance();
         
-        // Should complete without exception (exception caught and logged)
         $this->assertTrue(true);
     }
 
     // Test __destruct handles null connections gracefully (Phase 3: Issue #2)
     public function testDestructHandlesNullConnections(): void
     {
-        // Create a new instance to test destructor
         $manager = new SwooleConnection();
         
-        // Create mock connection that returns null
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockConnection->method('getConnection')->willReturn(null);
-        $mockConnection->expects($this->once())->method('releaseConnection')->with(null);
+        $mockConnection->expects($this->once())->method('release');
         
-        // Manually add to active connections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
         // Trigger destructor by unsetting
         unset($manager);
         
-        // Should complete without exception
         $this->assertTrue(true);
     }
 
     // Test __destruct handles exceptions during cleanup (Phase 3: Issue #2)
     public function testDestructHandlesExceptionsDuringCleanup(): void
     {
-        // Create a new instance to test destructor
         $manager = new SwooleConnection();
         
-        // Create mock connection that throws exception
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockConnection->method('getConnection')->willThrowException(new \RuntimeException('Connection error'));
-        // Should still attempt release even if getConnection fails
-        $mockConnection->expects($this->never())->method('releaseConnection');
+        $mockConnection->expects($this->once())->method('release')->willThrowException(new \RuntimeException('Connection error'));
         
-        // Manually add to active connections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
         // Trigger destructor by unsetting
         unset($manager);
         
-        // Should complete without exception (exception caught and logged)
         $this->assertTrue(true);
     }
 
@@ -1887,23 +1853,21 @@ class SwooleConnectionTest extends TestCase
         
         // Create two connections - one that fails, one that succeeds
         $mockConnection1 = $this->createMock(ConnectionInterface::class);
-        $mockConnection1->method('getConnection')->willThrowException(new \RuntimeException('Error'));
-        $mockConnection1->expects($this->never())->method('releaseConnection');
+        $mockConnection1->expects($this->once())->method('release')->willThrowException(new \RuntimeException('Error'));
         
         $mockConnection2 = $this->createMock(ConnectionInterface::class);
-        $mockPdo = $this->createMock(PDO::class);
-        $mockConnection2->method('getConnection')->willReturn($mockPdo);
-        $mockConnection2->expects($this->once())->method('releaseConnection');
+        $mockConnection2->expects($this->once())->method('release');
         
-        // Manually add to active connections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection1, $mockConnection2]);
+        $activeConnectionsProperty->setValue($manager, [
+            spl_object_id($mockConnection1) => $mockConnection1,
+            spl_object_id($mockConnection2) => $mockConnection2,
+        ]);
         
         // Reset instance - should continue cleanup even if first connection fails
         SwooleConnection::resetInstance();
         
-        // Should complete without exception and second connection should be released
         $this->assertTrue(true);
     }
 
@@ -1912,18 +1876,12 @@ class SwooleConnectionTest extends TestCase
     {
         $manager = SwooleConnection::getInstance();
         
-        // Create a mock connection that is NOT in activeConnections
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockPdo = $this->createMock(PDO::class);
-        $mockConnection->method('getConnection')->willReturn($mockPdo);
         // Should still attempt release even if not tracked
-        $mockConnection->expects($this->once())->method('releaseConnection');
+        $mockConnection->expects($this->once())->method('release');
         
-        // Don't add to activeConnections - simulate untracked connection
-        // Release should still work but log a warning
         $manager->releaseConnection($mockConnection);
         
-        // Should complete without exception
         $this->assertTrue(true);
     }
 
@@ -1932,21 +1890,15 @@ class SwooleConnectionTest extends TestCase
     {
         $manager = SwooleConnection::getInstance();
         
-        // Create a tracked connection
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockPdo = $this->createMock(PDO::class);
-        $mockConnection->method('getConnection')->willReturn($mockPdo);
-        $mockConnection->expects($this->once())->method('releaseConnection');
+        $mockConnection->expects($this->once())->method('release');
         
-        // Add to activeConnections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
-        // Release the connection
         $manager->releaseConnection($mockConnection);
         
-        // Connection should be removed from tracking
         $activeConnections = $activeConnectionsProperty->getValue($manager);
         $this->assertNotContains($mockConnection, $activeConnections);
     }
@@ -1956,22 +1908,35 @@ class SwooleConnectionTest extends TestCase
     {
         $manager = SwooleConnection::getInstance();
         
-        // Create a connection with null driver
         $mockConnection = $this->createMock(ConnectionInterface::class);
-        $mockConnection->method('getConnection')->willReturn(null);
-        // Should still attempt release with null
-        $mockConnection->expects($this->once())->method('releaseConnection')->with(null);
+        $mockConnection->expects($this->once())->method('release');
         
-        // Add to activeConnections (flat array)
         $reflection = new ReflectionClass($manager);
         $activeConnectionsProperty = $reflection->getProperty('activeConnections');
-        $activeConnectionsProperty->setValue($manager, [$mockConnection]);
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($mockConnection) => $mockConnection]);
         
-        // Release should handle null driver gracefully
         $manager->releaseConnection($mockConnection);
         
-        // Should complete without exception
         $this->assertTrue(true);
+    }
+
+    // Test releaseConnection with discard=true calls discard() on SwooleConnectionAdapter
+    public function testReleaseConnectionDiscardCallsAdapterDiscard(): void
+    {
+        $manager = SwooleConnection::getInstance();
+
+        $adapterMock = $this->createMock(\Gemvc\Database\Connection\OpenSwoole\SwooleConnectionAdapter::class);
+        $adapterMock->expects($this->once())->method('discard');
+        $adapterMock->expects($this->never())->method('release');
+
+        $reflection = new ReflectionClass($manager);
+        $activeConnectionsProperty = $reflection->getProperty('activeConnections');
+        $activeConnectionsProperty->setValue($manager, [spl_object_id($adapterMock) => $adapterMock]);
+
+        $manager->releaseConnection($adapterMock, true);
+
+        $activeConnections = $activeConnectionsProperty->getValue($manager);
+        $this->assertEmpty($activeConnections);
     }
 
     // Note: Full 100% coverage of initialize() and getConnection() would require:
