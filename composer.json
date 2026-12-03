@@ -25,7 +25,7 @@
     },
     "require": {
         "php": ">=8.2",
-        "gemvc/connection-contracts": "^1.0",
+        "gemvc/connection-contracts": "^2.0",
         "hyperf/database-pgsql": "^3.0",
         "hyperf/db-connection": "^3.0",
         "hyperf/di": "^3.0",
