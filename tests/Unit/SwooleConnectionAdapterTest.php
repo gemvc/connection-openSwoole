@@ -113,6 +113,7 @@ class SwooleConnectionAdapterTest extends TestCase
 
         // Create mock of Hyperf Connection - getPdo() is called via __call magic method
         $hyperfMock = $this->createMock(Connection::class);
+        $hyperfMock->expects($this->once())->method('getActiveConnection');
         
         // Mock __call to handle getPdo() method call
         $hyperfMock->method('__call')

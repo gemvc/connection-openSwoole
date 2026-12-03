@@ -68,6 +68,9 @@ class SwooleConnection implements ConnectionManagerInterface
     /** @var array<int, ConnectionInterface> Active connections keyed by spl_object_id for O(1) lookup/removal */
     private array $activeConnections = [];
 
+    /** @var array<string, true> Pool names that have been initialized/used */
+    private array $usedPools = [];
+
     /** @var SwooleEnvDetect Environment detection utility */
     private SwooleEnvDetect $envDetect;
 
@@ -124,6 +127,7 @@ class SwooleConnection implements ConnectionManagerInterface
                 }
             }
             self::$instance->activeConnections = [];
+            self::$instance->flushPools();
             self::$instance = null;
         }
     }
@@ -308,17 +312,35 @@ class SwooleConnection implements ConnectionManagerInterface
     {
         $this->clearError();
 
-        // Validate and sanitize pool name for security
-        $poolName = SwooleConnectionSecurity::validateAndSanitizePoolName($poolName);
+        // Fast-path for 'default' pool avoids regex overhead on every query
+        if ($poolName !== 'default') {
+            $poolName = SwooleConnectionSecurity::validateAndSanitizePoolName($poolName);
+        }
 
         try {
             if ($this->poolFactory === null) {
                 throw new \RuntimeException('Connection pool factory not initialized');
             }
 
+            $pool = $this->poolFactory->getPool($poolName);
+            $this->usedPools[$poolName] = true;
+
             /** @var Connection $hyperfConnection */
-            $hyperfConnection = $this->poolFactory->getPool($poolName)->get();
-            return $this->createAndStoreAdapter($hyperfConnection, $poolName);
+            $hyperfConnection = $pool->get();
+            try {
+                return $this->createAndStoreAdapter($hyperfConnection, $poolName);
+            } catch (\Throwable $adapterException) {
+                // Prevent permanent pool slot leak if getActiveConnection()/getPdo() fails
+                try {
+                    $hyperfConnection->close();
+                } catch (\Throwable) {
+                }
+                try {
+                    $hyperfConnection->release();
+                } catch (\Throwable) {
+                }
+                throw $adapterException;
+            }
         } catch (\Throwable $e) {
             $context = [
                 'pool' => $poolName,
@@ -475,6 +497,57 @@ class SwooleConnection implements ConnectionManagerInterface
     }
 
     /**
+     * Get live Hyperf pool metrics (current open connections and idle connections in channel)
+     *
+     * @param string $poolName Pool name (default: 'default')
+     * @return array{current_connections: int, idle_connections: int}
+     */
+    public function getLivePoolMetrics(string $poolName = 'default'): array
+    {
+        if ($this->poolFactory === null || !isset($this->usedPools[$poolName])) {
+            return [
+                'current_connections' => 0,
+                'idle_connections' => 0,
+            ];
+        }
+
+        try {
+            $pool = $this->poolFactory->getPool($poolName);
+            return [
+                'current_connections' => $pool->getCurrentConnections(),
+                'idle_connections' => $pool->getConnectionsInChannel(),
+            ];
+        } catch (\Throwable) {
+            return [
+                'current_connections' => 0,
+                'idle_connections' => 0,
+            ];
+        }
+    }
+
+    /**
+     * Flush and close all idle connections in initialized Hyperf pools
+     *
+     * Prevents leaking open DB sockets on resetInstance() or worker shutdown.
+     */
+    private function flushPools(): void
+    {
+        if ($this->poolFactory === null || empty($this->usedPools)) {
+            $this->usedPools = [];
+            return;
+        }
+
+        foreach (array_keys($this->usedPools) as $poolName) {
+            try {
+                $this->poolFactory->getPool($poolName)->flushAll();
+            } catch (\Throwable $e) {
+                ($this->logger ?? new SwooleErrorLogLogger())->handleException($e, "Error flushing pool '{$poolName}'");
+            }
+        }
+        $this->usedPools = [];
+    }
+
+    /**
      * Create and store adapter for Hyperf Connection
      * 
      * @param Connection $hyperfConnection The Hyperf Connection instance
@@ -497,8 +570,7 @@ class SwooleConnection implements ConnectionManagerInterface
     /**
      * Clean up resources on destruction
      * 
-     * Releases all tracked connections back to the pool. Applications should still
-     * call `releaseConnection()` explicitly when done with a connection.
+     * Releases all tracked connections back to the pool and flushes idle sockets.
      */
     public function __destruct()
     {
@@ -510,6 +582,7 @@ class SwooleConnection implements ConnectionManagerInterface
             }
         }
         $this->activeConnections = [];
+        $this->flushPools();
     }
 }
 
