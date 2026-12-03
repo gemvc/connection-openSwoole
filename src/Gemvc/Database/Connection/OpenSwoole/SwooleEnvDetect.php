@@ -118,20 +118,21 @@ class SwooleEnvDetect
         // Step 4: Initialize database host (depends on context)
         $this->dbHost = $this->computeDbHost($isOpenSwooleServer, $isCliContext);
         
-        // Step 5: Initialize database configuration properties
+        // Step 5: Initialize database configuration properties (driver-aware defaults)
         $this->dbDriver = $this->getStringEnv('DB_DRIVER', 'mysql');
-        $this->dbPort = $this->getIntEnv('DB_PORT', 3306);
+        $isPgsql = ($this->dbDriver === 'pgsql');
+        $this->dbPort = $this->getIntEnv('DB_PORT', $isPgsql ? 5432 : 3306);
         $this->dbName = $this->getStringEnv('DB_NAME', 'gemvc_db');
-        $this->dbUser = $this->getStringEnv('DB_USER', 'root');
+        $this->dbUser = $this->getStringEnv('DB_USER', $isPgsql ? 'postgres' : 'root');
         $this->dbPassword = $this->getStringEnv('DB_PASSWORD', '');
-        $this->dbCharset = $this->getStringEnv('DB_CHARSET', 'utf8mb4');
-        $this->dbCollation = $this->getStringEnv('DB_COLLATION', 'utf8mb4_unicode_ci');
+        $this->dbCharset = $this->getStringEnv('DB_CHARSET', $isPgsql ? 'utf8' : 'utf8mb4');
+        $this->dbCollation = $this->getStringEnv('DB_COLLATION', $isPgsql ? '' : 'utf8mb4_unicode_ci');
         
         // Step 6: Initialize connection pool configuration properties
         $this->minConnectionPool = $this->getIntEnv('MIN_DB_CONNECTION_POOL', 8);
         $this->maxConnectionPool = $this->getIntEnv('MAX_DB_CONNECTION_POOL', 16);
         $this->connectionTimeout = $this->getFloatEnv('DB_CONNECTION_TIME_OUT', 10.0);
-        $this->waitTimeout = $this->getFloatEnv('DB_CONNECTION_EXPIER_TIME', 2.0);
+        $this->waitTimeout = $this->computeWaitTimeout();
         $this->heartbeat = $this->getIntEnv('DB_HEARTBEAT', -1);
         $this->maxIdleTime = $this->getFloatEnv('DB_CONNECTION_MAX_AGE', 60.0);
         
@@ -230,6 +231,23 @@ class SwooleEnvDetect
     protected function computeIsDevEnvironment(): bool
     {
         return ($this->getStringEnv('APP_ENV', '') === 'dev');
+    }
+
+    /**
+     * Compute pool wait timeout from environment variables.
+     *
+     * Supports `DB_WAIT_TIMEOUT`, `DB_CONNECTION_EXPIRE_TIME`, and the legacy
+     * typo `DB_CONNECTION_EXPIER_TIME` for backward compatibility.
+     */
+    protected function computeWaitTimeout(): float
+    {
+        foreach (['DB_WAIT_TIMEOUT', 'DB_CONNECTION_EXPIRE_TIME', 'DB_CONNECTION_EXPIER_TIME'] as $key) {
+            if (isset($_ENV[$key]) && is_numeric($_ENV[$key])) {
+                return (float) $_ENV[$key];
+            }
+        }
+
+        return 2.0;
     }
 
     /**

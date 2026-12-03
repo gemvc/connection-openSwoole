@@ -1939,6 +1939,39 @@ class SwooleConnectionTest extends TestCase
         $this->assertEmpty($activeConnections);
     }
 
+    // Test getConnection closes and releases Hyperf connection if adapter creation fails (prevents pool slot leak)
+    public function testGetConnectionReleasesPoolSlotWhenAdapterCreationFails(): void
+    {
+        $manager = SwooleConnection::getInstance();
+
+        $hyperfConn = $this->createMock(\Hyperf\DbConnection\Connection::class);
+        $hyperfConn->expects($this->once())
+            ->method('getActiveConnection')
+            ->willThrowException(new \RuntimeException('Reconnect failed'));
+        $hyperfConn->expects($this->once())->method('close')->willReturn(true);
+        $hyperfConn->expects($this->once())->method('release');
+
+        $poolMock = $this->createMock(\Hyperf\DbConnection\Pool\DbPool::class);
+        $poolMock->expects($this->once())->method('get')->willReturn($hyperfConn);
+
+        $poolFactoryMock = $this->createMock(\Hyperf\DbConnection\Pool\PoolFactory::class);
+        $poolFactoryMock->method('getPool')->with('default')->willReturn($poolMock);
+
+        $reflection = new ReflectionClass($manager);
+        $poolFactoryProperty = $reflection->getProperty('poolFactory');
+        $poolFactoryProperty->setValue($manager, $poolFactoryMock);
+
+        $result = $manager->getConnection('default');
+
+        $this->assertNull($result);
+        $this->assertNotNull($manager->getError());
+        $this->assertStringContainsString('Reconnect failed', $manager->getError());
+
+        // Clear usedPools before tearDown so flushAll() isn't unexpectedly called on mock
+        $usedPoolsProperty = $reflection->getProperty('usedPools');
+        $usedPoolsProperty->setValue($manager, []);
+    }
+
     // Note: Full 100% coverage of initialize() and getConnection() would require:
     // 1. Integration tests with a real database connection
     // 2. Or complex mocking of Hyperf PoolFactory and Pool classes

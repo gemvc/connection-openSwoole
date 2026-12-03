@@ -761,5 +761,34 @@ class SwooleEnvDetectTest extends TestCase
     {
         $this->assertEquals($this->envDetect->databaseConfig, $this->envDetect->getDatabaseConfig());
     }
+
+    public function testPgsqlDriverDefaults(): void
+    {
+        $_ENV['DB_DRIVER'] = 'pgsql';
+        unset($_ENV['DB_PORT'], $_ENV['DB_USER'], $_ENV['DB_CHARSET'], $_ENV['DB_COLLATION']);
+
+        $env = new SwooleEnvDetect();
+
+        $this->assertSame('pgsql', $env->dbDriver);
+        $this->assertSame(5432, $env->dbPort);
+        $this->assertSame('postgres', $env->dbUser);
+        $this->assertSame('utf8', $env->dbCharset);
+        $this->assertSame('', $env->dbCollation);
+    }
+
+    public function testWaitTimeoutEnvVarPrecedence(): void
+    {
+        unset($_ENV['DB_WAIT_TIMEOUT'], $_ENV['DB_CONNECTION_EXPIRE_TIME'], $_ENV['DB_CONNECTION_EXPIER_TIME']);
+        $this->assertSame(2.0, (new SwooleEnvDetect())->waitTimeout);
+
+        $_ENV['DB_CONNECTION_EXPIER_TIME'] = '4.5';
+        $this->assertSame(4.5, (new SwooleEnvDetect())->waitTimeout);
+
+        $_ENV['DB_CONNECTION_EXPIRE_TIME'] = '3.5';
+        $this->assertSame(3.5, (new SwooleEnvDetect())->waitTimeout);
+
+        $_ENV['DB_WAIT_TIMEOUT'] = '1.5';
+        $this->assertSame(1.5, (new SwooleEnvDetect())->waitTimeout);
+    }
 }
 

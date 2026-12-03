@@ -58,6 +58,8 @@ class SwooleConnectionAdapter implements ConnectionInterface
     {
         $this->hyperfConnection = $hyperfConnection;
         if ($hyperfConnection !== null) {
+            // Ensure connection is active (checks max_idle_time and reconnects if stale or previously discarded)
+            $hyperfConnection->getActiveConnection();
             // Extract PDO from Hyperf connection
             // @phpstan-ignore-next-line - getPdo() is available via __call magic method
             $this->pdo = $hyperfConnection->getPdo();

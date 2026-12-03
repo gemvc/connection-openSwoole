@@ -40,8 +40,14 @@ class SwooleConnectionPoolStats
     /** @var string Execution context: 'openswoole', 'cli', or 'webserver' */
     public readonly string $executionContext;
     
-    /** @var int Number of active connections */
+    /** @var int Number of active (checked-out) connections */
     public readonly int $activeConnections;
+
+    /** @var int Total connections currently opened in the Hyperf pool */
+    public readonly int $currentConnections;
+
+    /** @var int Idle connections waiting in the Hyperf pool channel */
+    public readonly int $idleConnections;
     
     /** @var bool Whether the pool is initialized */
     public readonly bool $initialized;
@@ -62,6 +68,8 @@ class SwooleConnectionPoolStats
      * @param bool $initialized Whether the pool is initialized
      * @param PoolConfig $poolConfig Pool configuration (composition)
      * @param DatabaseConfig $config Database configuration (composition)
+     * @param int $currentConnections Total connections currently opened in the pool
+     * @param int $idleConnections Idle connections waiting in the pool channel
      */
     public function __construct(
         string $type,
@@ -70,7 +78,9 @@ class SwooleConnectionPoolStats
         int $activeConnections,
         bool $initialized,
         PoolConfig $poolConfig,
-        DatabaseConfig $config
+        DatabaseConfig $config,
+        int $currentConnections = 0,
+        int $idleConnections = 0
     ) {
         $this->type = $type;
         $this->environment = $environment;
@@ -79,6 +89,8 @@ class SwooleConnectionPoolStats
         $this->initialized = $initialized;
         $this->poolConfig = $poolConfig;
         $this->config = $config;
+        $this->currentConnections = $currentConnections;
+        $this->idleConnections = $idleConnections;
     }
 
     /**
@@ -105,6 +117,7 @@ class SwooleConnectionPoolStats
         $databaseConfig = DatabaseConfig::fromEnvDetect($envDetect);
 
         $activeConnections = $connection->getActiveConnections();
+        $liveMetrics = $connection->getLivePoolMetrics();
 
         return new self(
             'OpenSwoole Connection Manager (True Connection Pooling)',
@@ -113,7 +126,9 @@ class SwooleConnectionPoolStats
             count($activeConnections),
             $connection->isInitialized(),
             $poolConfig,
-            $databaseConfig
+            $databaseConfig,
+            $liveMetrics['current_connections'],
+            $liveMetrics['idle_connections']
         );
     }
 
@@ -132,6 +147,8 @@ class SwooleConnectionPoolStats
             'environment' => $this->environment,
             'execution_context' => $this->executionContext,
             'active_connections' => $this->activeConnections,
+            'current_connections' => $this->currentConnections,
+            'idle_connections' => $this->idleConnections,
             'initialized' => $this->initialized,
             'pool_config' => $this->poolConfig->toArray(),
             'config' => $this->config->toArray(),
